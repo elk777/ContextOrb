@@ -1,0 +1,32 @@
+[package]
+name = "context-orb"
+version = "1.0.0"
+description = "ContextOrb: Context-rot prevention, token/cost tracking, and living desktop pet orb for Claude Code, Codex, Antigravity, and DeepSeek"
+authors = ["lucky_elk"]
+edition = "2021"
+default-run = "ContextOrb"
+
+[[bin]]
+name = "ContextOrb"
+path = "src/main.rs"
+
+[lib]
+name = "elk_monitor_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5"
+walkdir = "2"
+notify = "6"
+zstd = "0.13"
+base64 = "0.22"
+window-vibrancy = "0.8.1"

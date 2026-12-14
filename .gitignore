@@ -1,0 +1,32 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri Build Artifacts
+src-tauri/target/
+src-tauri/gen/
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# Python / Benchmark Temp Files
+__pycache__/
+*.py[cod]
+benchmarks/results/
+
+# Local AI Agent & Design Scratch Directories
+.agent/
+.agents/
+.claude/
+.codex/
+.trellis/
+AGENTS.md
+prototypes/

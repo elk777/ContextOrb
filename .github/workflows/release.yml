@@ -1,0 +1,71 @@
+name: Release ContextOrb
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest
+            args: "--target x86_64-apple-darwin"
+          - platform: windows-latest
+            args: ""
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build and upload Tauri installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "ContextOrb v__VERSION__"
+          releaseBody: |
+            ## ContextOrb v__VERSION__
+
+            See [RELEASE_NOTES.md](./RELEASE_NOTES.md) for the full changelog and highlights.
+
+            ### Installers
+            - **macOS (Apple Silicon M1–M4)**: `ContextOrb___VERSION___aarch64.dmg`
+            - **macOS (Intel)**: `ContextOrb___VERSION___x64.dmg`
+            - **Windows (64-bit)**: `ContextOrb___VERSION___x64-setup.exe` / `ContextOrb___VERSION___x64_en-US.msi`
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}

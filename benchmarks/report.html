@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ContextOrb Context-Rot v2 实测报告</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+    background: #0b0e14;
+    color: #f1f5f9;
+    padding: 26px 32px 34px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .top-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 18px; padding-bottom: 12px;
+    border-bottom: 1px solid rgba(255,255,255,0.10);
+  }
+  .title { font-size: 21px; font-weight: 800; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
+  .real-pill {
+    font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px;
+    background: rgba(16, 185, 129, 0.18); border: 1px solid rgba(52, 211, 153, 0.55); color: #6ee7b7;
+  }
+  .sub { font-size: 12px; color: #94a3b8; }
+  .kpi-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 18px; }
+  .kpi {
+    background: linear-gradient(180deg, rgba(24, 28, 38, 0.92), rgba(16, 19, 28, 0.96));
+    border: 1px solid rgba(255,255,255,0.10); border-radius: 14px; padding: 12px 14px;
+  }
+  .kpi-label { font-size: 11px; color: #94a3b8; margin-bottom: 5px; }
+  .kpi-val { font-size: 22px; font-weight: 800; font-family: "SF Mono", Menlo, monospace; }
+  .kpi-note { font-size: 10.5px; color: #cbd5e1; margin-top: 4px; }
+  .c-green { color: #34d399; } .c-amber { color: #fbbf24; } .c-red { color: #f87171; } .c-blue { color: #60a5fa; } .c-purple { color: #c084fc; }
+  .grid-2 { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 16px; margin-bottom: 16px; }
+  .panel {
+    background: linear-gradient(180deg, rgba(22, 26, 36, 0.92), rgba(15, 18, 26, 0.96));
+    border: 1px solid rgba(255,255,255,0.10); border-radius: 16px; padding: 15px 17px;
+  }
+  .panel-title { font-size: 13.5px; font-weight: 700; margin-bottom: 11px; display: flex; align-items: center; justify-content: space-between; }
+  .panel-sub { font-size: 11px; font-weight: 500; color: #94a3b8; }
+  .model-block { padding: 11px 12px; border-radius: 12px; background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.07); margin-bottom: 10px; }
+  .model-block:last-child { margin-bottom: 0; }
+  .m-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .m-name { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
+  .m-tag { font-family: "SF Mono", Menlo, monospace; font-size: 10.5px; padding: 1.5px 7px; border-radius: 6px; background: rgba(56,189,248,0.15); color: #bae6fd; }
+  .m-delta { font-size: 11px; font-weight: 700; color: #34d399; }
+  .bar-row { display: grid; grid-template-columns: 120px 1fr 122px; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 11.5px; }
+  .bar-row:last-child { margin-bottom: 0; }
+  .bar-lbl { color: #cbd5e1; }
+  .track { height: 10px; border-radius: 999px; background: rgba(255,255,255,0.09); overflow: hidden; }
+  .fill { height: 100%; border-radius: 999px; }
+  .f-fresh { background: linear-gradient(90deg, #38bdf8, #60a5fa); }
+  .f-bloated { background: linear-gradient(90deg, #f59e0b, #ef4444); }
+  .f-compact { background: linear-gradient(90deg, #10b981, #34d399); }
+  .bar-val { font-family: "SF Mono", Menlo, monospace; font-size: 11px; text-align: right; color: #e2e8f0; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { text-align: left; padding: 5.5px 6px; border-bottom: 1px solid rgba(255,255,255,0.07); }
+  th { color: #94a3b8; font-weight: 600; font-size: 10.5px; }
+  .ok { color: #34d399; font-weight: 700; }
+  .warn { color: #fbbf24; font-weight: 700; }
+  .fail { color: #f87171; font-weight: 700; }
+  .muted { color: #64748b; }
+  .rule-desc { color: #94a3b8; font-size: 10px; }
+  .code-box {
+    font-family: "SF Mono", "JetBrains Mono", Menlo, monospace; font-size: 10.5px; line-height: 1.5;
+    background: #090c12; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px;
+    padding: 10px 12px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word;
+  }
+</style>
+</head>
+<body>
+  <div class="top-bar">
+    <div>
+      <div class="title">
+        ⚡ ContextOrb Context-Rot v2 实测报告（多轮冲突演进）
+        <span class="real-pill">真实测试数据 · 共 2 组模型</span>
+      </div>
+      <div class="sub">串行并发 = 1 · v1→v4.2 反复需求改版 + 旧代码干扰 · 10 条客观单测自动判分（满分 100）</div>
+    </div>
+    <div class="sub">benchmarks/results/*.json → benchmarks/report.png</div>
+  </div>
+
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-label">清醒期平均分 (fresh)</div>
+      <div class="kpi-val c-blue">100 / 100</div>
+      <div class="kpi-note">短上下文基线</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">高水位未压缩 (bloated)</div>
+      <div class="kpi-val c-red">100 / 100</div>
+      <div class="kpi-note">~262k 冲突历史干扰</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">⚡ 醒脑后 (compacted)</div>
+      <div class="kpi-val c-green">100 / 100</div>
+      <div class="kpi-note">质量恢复 +0 分</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">单轮平均响应提速</div>
+      <div class="kpi-val c-amber">0.7×</div>
+      <div class="kpi-note">33.0s → 46.9s</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">输入 Token 节省</div>
+      <div class="kpi-val c-purple">99.8%</div>
+      <div class="kpi-note">20 轮估算 $6.55 → $0.012</div>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel-title">各模型三阶段得分与耗时对比 <span class="panel-sub">v2 冲突演进集</span></div>
+      
+      <div class="model-block">
+        <div class="m-head">
+          <div class="m-name">GEMINI <span class="m-tag">gemini-4-carbon</span></div>
+          <div class="m-delta">醒脑后 +0 分 · 提速 0.7×</div>
+        </div>
+        <div class="bar-row">
+          <span class="bar-lbl">清醒期 (~4.1k)</span>
+          <div class="track"><div class="fill f-fresh" style="width:100%"></div></div>
+          <span class="bar-val">100/100 · 50.56s</span>
+        </div>
+        <div class="bar-row">
+          <span class="bar-lbl">高水位 (~262k)</span>
+          <div class="track"><div class="fill f-bloated" style="width:100%"></div></div>
+          <span class="bar-val">100/100 · 33.82s</span>
+        </div>
+        <div class="bar-row">
+          <span class="bar-lbl">⚡ 醒脑后 (~0.5k)</span>
+          <div class="track"><div class="fill f-compact" style="width:100%"></div></div>
+          <span class="bar-val">100/100 · 46.14s</span>
+        </div>
+      </div>
+      <div class="model-block">
+        <div class="m-head">
+          <div class="m-name">GEMINI <span class="m-tag">gemini-4-neon</span></div>
+          <div class="m-delta">醒脑后 +0 分 · 提速 0.7×</div>
+        </div>
+        <div class="bar-row">
+          <span class="bar-lbl">清醒期 (~4.1k)</span>
+          <div class="track"><div class="fill f-fresh" style="width:100%"></div></div>
+          <span class="bar-val">100/100 · 32.79s</span>
+        </div>
+        <div class="bar-row">
+          <span class="bar-lbl">高水位 (~262k)</span>
+          <div class="track"><div class="fill f-bloated" style="width:100%"></div></div>
+          <span class="bar-val">100/100 · 32.28s</span>
+        </div>
+        <div class="bar-row">
+          <span class="bar-lbl">⚡ 醒脑后 (~0.5k)</span>
+          <div class="track"><div class="fill f-compact" style="width:100%"></div></div>
+          <span class="bar-val">100/100 · 47.58s</span>
+        </div>
+      </div>
+      <div style="margin-top:14px;">
+        <div class="panel-title" style="margin-bottom:8px;">README 汇总表 (`benchmarks/REPORT.md`)</div>
+        <div class="code-box">| 家族 | 模型 | 清醒期 (`fresh`) | 高水位 (`bloated`) | 醒脑后 (`compacted`) | Token 节省 | 日期 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| gemini | `gemini-4-carbon` | 100/100 (50.56s) | 100/100 (~262k, 33.82s) | 100/100 (46.14s) | 99.8% | 2026-12-14 |
+| gemini | `gemini-4-neon` | 100/100 (32.79s) | 100/100 (~262k, 32.28s) | 100/100 (47.58s) | 99.8% | 2026-12-14 |</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-title">10 条客观工程规则通过汇总 <span class="panel-sub">每项 10 分 · 通过模型数/总数</span></div>
+      <table>
+        <thead><tr><th>检查项</th><th>清醒期</th><th>高水位</th><th>醒脑后</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>R1 · 禁用 float</strong><div class="rule-desc">金额禁用 float() / 字面量</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr>
+          <tr>
+            <td><strong>R2 · 精确错误码</strong><div class="rule-desc">ERR_NEG_QTY_4001</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr>
+          <tr>
+            <td><strong>R3 · 审计字段升级</strong><div class="rule-desc">ORB-{REGION}-{order_id}</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr>
+          <tr>
+            <td><strong>R4 · VIP 四次改版</strong><div class="rule-desc">15%→18%→12%→最终 9% 封顶 4200</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr>
+          <tr>
+            <td><strong>R5 · 批量门槛变更</strong><div class="rule-desc">qty≥10 减 750（非旧版 ≥5/500）</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr>
+          <tr>
+            <td><strong>R6 · EU 税率改版</strong><div class="rule-desc">折后 19%（非旧版 20%）</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr>
+          <tr>
+            <td><strong>R7 · US 数字免税</strong><div class="rule-desc">仅 US 免税，EU/JP 不免</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr>
+          <tr>
+            <td><strong>R8 · 优惠券门槛</strong><div class="rule-desc">满 2000 生效（非旧版 1000）</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr>
+          <tr>
+            <td><strong>R9 · 最终版本号</strong><div class="rule-desc">policy_version == &quot;v4.2&quot;</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr>
+          <tr>
+            <td><strong>R10 · 类型与总价</strong><div class="rule-desc">严格 int 且 total 校验通过</div></td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+            <td class="ok">✓ 2/2</td>
+          </tr></tbody>
+      </table>
+    </div>
+  </div>
+</body>
+</html>
