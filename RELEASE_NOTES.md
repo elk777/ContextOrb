@@ -1,3 +1,16 @@
+# ContextOrb v1.1.1
+
+🛠️ **ContextOrb v1.1.1：Windows 关键体验修复（多任务进程识别 + 点击悬浮球弹出面板）**
+
+- **🐛 修复 Windows 多任务终端仅识别 1 个项目的问题**：
+  - 为 Windows 补齐原生进程与工作目录（PEB CWD）检测（零黑框弹窗），完整识别 `CLI-Manager` / `Windows Terminal` / `Cursor` / `VS Code` 等宿主下并行开启的多个 Claude / Codex / Antigravity / DeepSeek 任务。
+  - 统一处理 Windows 反斜杠 `\`、`\\?\` 前缀与盘符大小写，新增同目录多开标签配额与进程数保底提升，确保并行多任务全部显示。
+- **🐛 修复 Windows 鼠标点击悬浮球不弹出信息面板的问题**：
+  - 将悬浮球拖拽改为「位移 ≥ 5px 才启动窗口拖拽」，彻底解决 Windows WebView2/Win32 在 `mousedown` 立即 `startDragging()` 吞掉单击与双击事件的问题。
+  - 强化 Windows 多倍缩放下的弹窗置顶与首开坐标复核。
+
+---
+
 # ContextOrb v1.1.0
 
 🧪 **ContextOrb v1.1.0 发布：新增「权威模型智力检测（IQ Probe）」与图文报告！**
