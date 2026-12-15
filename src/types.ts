@@ -34,6 +34,7 @@ export interface SessionSnapshot {
   hostAppPid?: number | null;
   hostAppName?: string | null;
   contextSource?: string | null;
+  logPath?: string | null;
 }
 
 export interface DailySummary {
@@ -86,6 +87,125 @@ export interface CompactResult {
   method: "auto_injected" | "clipboard_fallback";
   message: string;
   needsPermission: boolean;
+}
+
+export type IqMatchMode = "exact" | "number" | "pattern" | "contains_all" | "json_fields";
+
+export interface IqQuestion {
+  id: string;
+  title: string;
+  category: "gsm_symbolic" | "cruxeval" | "bbh_logic" | "ifeval" | "custom" | string;
+  prompt: string;
+  expected: string;
+  matchMode: IqMatchMode;
+  tolerance?: number | null;
+  source: string;
+  custom: boolean;
+}
+
+export interface IqItemResult {
+  questionId: string;
+  title: string;
+  category: string;
+  prompt: string;
+  expected: string;
+  rawOutput: string;
+  extractedAnswer: string;
+  status: "pass" | "fail" | "error";
+  reason: string;
+  durationMs: number;
+}
+
+export interface IqDimensionScore {
+  key: string;
+  label: string;
+  passed: number;
+  total: number;
+  pct: number;
+}
+
+export interface IqHistoryPoint {
+  timestamp: number;
+  score: number;
+  model: string;
+  hostCli: string;
+  validCount: number;
+  passedCount: number;
+}
+
+export interface IqReport {
+  id: string;
+  timestamp: number;
+  hostCli: string;
+  model: string;
+  projectName: string;
+  mode: string;
+  score: number;
+  validCount: number;
+  passedCount: number;
+  failedCount: number;
+  errorCount: number;
+  avgDurationMs: number;
+  abortedByRateLimit: boolean;
+  cancelled: boolean;
+  abortReason?: string | null;
+  dimensions: IqDimensionScore[];
+  items: IqItemResult[];
+  baselineAvg?: number | null;
+  baselineDelta?: number | null;
+  historyPoints: IqHistoryPoint[];
+}
+
+export interface IqProgressEvent {
+  current: number;
+  total: number;
+  title: string;
+  category: string;
+  phase: string;
+}
+
+export interface IqSessionPromptBundle {
+  token: string;
+  promptText: string;
+  questions: IqQuestion[];
+  watchLogPath?: string | null;
+  initialOffset: number;
+}
+
+export interface AppAboutInfo {
+  version: string;
+  author: string;
+  repoUrl: string;
+  license: string;
+  platformLabel: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+  assetName?: string | null;
+  assetUrl?: string | null;
+  assetSize: number;
+  publishedAt?: string | null;
+}
+
+export interface UpdateDownloadProgress {
+  phase: "downloading" | "done" | "error";
+  downloadedBytes: number;
+  totalBytes: number;
+  pct: number;
+  savedPath?: string | null;
+  message?: string | null;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
 }
 
 export function formatTokens(n: number): string {

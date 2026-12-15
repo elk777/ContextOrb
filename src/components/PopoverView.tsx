@@ -6,14 +6,19 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import claudeLogo from "../assets/brands/claude-color.svg";
 import antigravityLogo from "../assets/brands/antigravity-color.svg";
 import deepseekLogo from "../assets/brands/deepseek-color.svg";
+import { IqProbeView } from "./IqProbeView";
 import {
+  AppAboutInfo,
   AppSettings,
   CompactResult,
   MonitorPayload,
   ProviderKind,
   SessionSnapshot,
   SkinPack,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
   WatermarkState,
+  formatBytes,
   formatCost,
   formatTokens,
   providerLabel,
@@ -137,8 +142,20 @@ export const PopoverView: React.FC<Props> = ({
   onSkinsRefresh,
 }) => {
   const [tab, setTab] = useState<FilterTab>("all");
-  const [view, setView] = useState<"sessions" | "settings">("sessions");
+  const [view, setView] = useState<"sessions" | "settings" | "iq">("sessions");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [aboutInfo, setAboutInfo] = useState<AppAboutInfo>({
+    version: "1.1.0",
+    author: "elk777",
+    repoUrl: "https://github.com/elk777/ContextOrb",
+    license: "MIT",
+    platformLabel: "macOS",
+  });
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [downloadProg, setDownloadProg] = useState<UpdateDownloadProgress | null>(null);
+  const [downloadedPath, setDownloadedPath] = useState<string | null>(null);
   const [banner, setBanner] = useState<{
     toast: string | null;
     capsule: { kind: WatermarkState; text: string } | null;
@@ -147,6 +164,131 @@ export const PopoverView: React.FC<Props> = ({
   }>({ toast: null, capsule: null, readyPrompt: null, queuedIds: [] });
 
   const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  const flashStatus = (msg: string, ms = 3400) => {
+    setStatusMsg(msg);
+    window.setTimeout(() => setStatusMsg((cur) => (cur === msg ? null : cur)), ms);
+  };
+
+  useEffect(() => {
+    if (!isTauri) return;
+    invoke<AppAboutInfo>("get_about_info")
+      .then((info) => {
+        if (info?.version) setAboutInfo(info);
+      })
+      .catch(() => {});
+
+    const unlistenProg = listen<UpdateDownloadProgress>("updater:progress", (e) => {
+      if (!e.payload) return;
+      setDownloadProg(e.payload);
+      if (e.payload.phase === "done" && e.payload.savedPath) {
+        setDownloadedPath(e.payload.savedPath);
+      }
+    });
+
+    // Silent update check once ~12s after startup (swallows offline errors silently)
+    const silentTimer = window.setTimeout(() => {
+      invoke<UpdateCheckResult>("check_github_update")
+        .then((res) => {
+          setUpdateInfo(res);
+          setUpdateError(null);
+        })
+        .catch(() => {});
+    }, 12_000);
+
+    return () => {
+      window.clearTimeout(silentTimer);
+      unlistenProg.then((fn) => fn()).catch(() => {});
+    };
+  }, [isTauri]);
+
+  const handleOpenUrl = async (url: string) => {
+    if (isTauri) {
+      try {
+        await invoke("open_external_url", { url });
+        return;
+      } catch (err) {
+        flashStatus(`无法打开链接：${String(err)}`);
+        return;
+      }
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
+
+  const handleCopyRepo = async () => {
+    try {
+      await writeText(aboutInfo.repoUrl);
+      flashStatus("已复制 GitHub 开源地址");
+    } catch {
+      flashStatus(aboutInfo.repoUrl);
+    }
+  };
+
+  const handleCheckUpdate = async (manual = true) => {
+    if (!isTauri || checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await invoke<UpdateCheckResult>("check_github_update");
+      setUpdateInfo(res);
+      if (manual) {
+        if (res.hasUpdate) {
+          flashStatus(`发现新版本 v${res.latestVersion}，可自动下载安装`);
+        } else {
+          flashStatus(`当前已是最新版本 v${res.currentVersion}`);
+        }
+      }
+    } catch (err) {
+      const msg = String(err);
+      setUpdateError(msg);
+      if (manual) flashStatus(msg, 4500);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (!isTauri || !updateInfo?.assetUrl || !updateInfo?.assetName) {
+      if (updateInfo?.releaseUrl) {
+        await handleOpenUrl(updateInfo.releaseUrl);
+      }
+      return;
+    }
+    setUpdateError(null);
+    setDownloadedPath(null);
+    setDownloadProg({
+      phase: "downloading",
+      downloadedBytes: 0,
+      totalBytes: updateInfo.assetSize || 0,
+      pct: 0,
+      savedPath: null,
+      message: `正在下载 ${updateInfo.assetName}…`,
+    });
+    try {
+      const saved = await invoke<string>("download_update_asset", {
+        assetUrl: updateInfo.assetUrl,
+        assetName: updateInfo.assetName,
+        expectedSize: updateInfo.assetSize || 0,
+      });
+      setDownloadedPath(saved);
+      flashStatus("新版本安装包已下载完成，点击打开安装替换旧版", 4500);
+    } catch (err) {
+      const msg = String(err);
+      setUpdateError(msg);
+      setDownloadProg(null);
+      flashStatus(msg, 4500);
+    }
+  };
+
+  const handleOpenInstaller = async () => {
+    if (!isTauri || !downloadedPath) return;
+    try {
+      await invoke("open_downloaded_installer", { path: downloadedPath });
+      flashStatus("已打开安装包，请拖入 / 运行并替换旧版本", 4500);
+    } catch (err) {
+      flashStatus(`无法打开安装包：${String(err)}`, 4500);
+    }
+  };
 
   useEffect(() => {
     if (!isTauri) return;
@@ -171,8 +313,10 @@ export const PopoverView: React.FC<Props> = ({
   useEffect(() => {
     if (!isTauri) return;
     const extraH = activeTopReady || activeTopToast ? 58 : activeTopCapsule ? 46 : 0;
-    invoke("resize_popover_window", { width: 368, height: 340 + extraH }).catch(() => {});
-  }, [isTauri, Boolean(activeTopReady), Boolean(activeTopToast), Boolean(activeTopCapsule)]);
+    const w = view === "iq" ? 452 : 368;
+    const baseH = view === "iq" ? 628 : view === "settings" ? 448 : 368;
+    invoke("resize_popover_window", { width: w, height: baseH + extraH }).catch(() => {});
+  }, [isTauri, view, Boolean(activeTopReady), Boolean(activeTopToast), Boolean(activeTopCapsule)]);
 
   const dismissBanner = () => {
     setBanner((prev) => ({ ...prev, toast: null, capsule: null, readyPrompt: null }));
@@ -445,6 +589,20 @@ export const PopoverView: React.FC<Props> = ({
 
               <button
                 className="action-row"
+                onClick={() => setView("iq")}
+                title="对当前项目模型发起权威推理题快筛（需先确认风险告知，零密钥访问）"
+              >
+                <span className="action-left">
+                  <span className="action-ico">🧪</span>
+                  <span>智力检测 (IQ Probe)</span>
+                </span>
+                <span className="action-right">
+                  防降智体检 · 自定义题库 ›
+                </span>
+              </button>
+
+              <button
+                className="action-row"
                 onClick={() => setView("settings")}
               >
                 <span className="action-left">
@@ -530,7 +688,53 @@ export const PopoverView: React.FC<Props> = ({
                 </div>
               </>
             )}
+
+            <div className="pop-footer">
+              <span
+                className="pop-footer-left"
+                title={`ContextOrb v${aboutInfo.version} · 作者 ${aboutInfo.author} · ${aboutInfo.license} 开源`}
+              >
+                ContextOrb v{aboutInfo.version} · by {aboutInfo.author}
+              </span>
+              <div className="pop-footer-actions">
+                <button
+                  className="pop-footer-link"
+                  onClick={() => handleOpenUrl(aboutInfo.repoUrl)}
+                  title={`打开开源仓库 ${aboutInfo.repoUrl}`}
+                >
+                  GitHub ↗
+                </button>
+                {updateInfo?.hasUpdate ? (
+                  <button
+                    className="pop-footer-update has-update"
+                    onClick={() => setView("settings")}
+                    title={`发现新版本 v${updateInfo.latestVersion}，点击前往下载更新`}
+                  >
+                    🆕 v{updateInfo.latestVersion}
+                  </button>
+                ) : (
+                  <button
+                    className="pop-footer-update"
+                    onClick={() => handleCheckUpdate(true)}
+                    disabled={checkingUpdate}
+                    title="检测 GitHub Releases 是否有新版本"
+                  >
+                    {checkingUpdate ? "检测中…" : "🔄 更新"}
+                  </button>
+                )}
+              </div>
+            </div>
           </>
+        ) : view === "iq" ? (
+          <IqProbeView
+            sessions={monitor.sessions}
+            initialSession={primarySession}
+            onBack={() => setView("sessions")}
+            onToast={(msg) => {
+              setStatusMsg(msg);
+              window.setTimeout(() => setStatusMsg(null), 4000);
+            }}
+          />
         ) : (
           <>
             <div className="pop-header">
@@ -722,6 +926,131 @@ export const PopoverView: React.FC<Props> = ({
                 <button className="import-btn" onClick={handlePickDeepSeekDir}>
                   {settings.deepseekLogDir || "选择自定义目录 (默认 ~/.deepseek/sessions)"}
                 </button>
+              </div>
+
+              <div className="setting-block">
+                <div className="setting-label">关于 ContextOrb & 软件更新</div>
+                <div className="about-card">
+                  <div className="about-head">
+                    <div className="about-title-row">
+                      <span className="about-title">ContextOrb</span>
+                      <span className="about-ver-pill">v{aboutInfo.version}</span>
+                      <span className="about-license-pill">{aboutInfo.license}</span>
+                    </div>
+                    <span className="about-author">by {aboutInfo.author}</span>
+                  </div>
+
+                  <div className="about-meta">
+                    运行平台：{aboutInfo.platformLabel} · 纯本地开源
+                  </div>
+
+                  <div className="about-links">
+                    <button
+                      className="about-link-btn"
+                      onClick={() => handleOpenUrl(aboutInfo.repoUrl)}
+                      title={aboutInfo.repoUrl}
+                    >
+                      🔗 github.com/elk777/ContextOrb ↗
+                    </button>
+                    <button
+                      className="about-copy-btn"
+                      onClick={handleCopyRepo}
+                      title="复制开源仓库地址"
+                    >
+                      📋 复制
+                    </button>
+                  </div>
+
+                  <div className="update-panel">
+                    <div className="update-status-row">
+                      <span className="update-status-text">
+                        {checkingUpdate
+                          ? "正在连接 GitHub Releases 检测版本…"
+                          : updateInfo?.hasUpdate
+                          ? `🎉 发现新版本 v${updateInfo.latestVersion}（当前 v${updateInfo.currentVersion}）`
+                          : updateInfo
+                          ? `✅ 已是最新版本 v${updateInfo.currentVersion}`
+                          : `当前版本 v${aboutInfo.version}`}
+                      </span>
+                      <button
+                        className="update-check-btn"
+                        onClick={() => handleCheckUpdate(true)}
+                        disabled={checkingUpdate || downloadProg?.phase === "downloading"}
+                      >
+                        {checkingUpdate ? "检测中…" : "🔄 检查更新"}
+                      </button>
+                    </div>
+
+                    {updateError && <div className="update-err">{updateError}</div>}
+
+                    {updateInfo?.hasUpdate && (
+                      <div className="update-available-box">
+                        {updateInfo.releaseNotes && (
+                          <div className="update-notes">
+                            {updateInfo.releaseNotes.slice(0, 220)}
+                            {updateInfo.releaseNotes.length > 220 ? "…" : ""}
+                          </div>
+                        )}
+
+                        {downloadProg?.phase === "downloading" && (
+                          <div className="update-prog-wrap">
+                            <div className="update-prog-meta">
+                              <span>{downloadProg.message || "正在下载安装包…"}</span>
+                              <span>
+                                {downloadProg.totalBytes > 0
+                                  ? `${downloadProg.pct}% · ${formatBytes(downloadProg.downloadedBytes)} / ${formatBytes(downloadProg.totalBytes)}`
+                                  : formatBytes(downloadProg.downloadedBytes)}
+                              </span>
+                            </div>
+                            <div className="update-prog-track">
+                              <div
+                                className="update-prog-fill"
+                                style={{
+                                  width: `${Math.max(4, downloadProg.pct || 8)}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {downloadedPath ? (
+                          <div className="update-done-box">
+                            <button className="update-primary-btn" onClick={handleOpenInstaller}>
+                              📦 打开安装包并替换旧版
+                            </button>
+                            <div className="update-install-tip">
+                              已保存至：{downloadedPath}。打开后将 ContextOrb 拖入 Applications（或运行安装向导）覆盖替换旧版即可。
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="update-actions">
+                            {updateInfo.assetUrl && updateInfo.assetName && (
+                              <button
+                                className="update-primary-btn"
+                                onClick={handleDownloadUpdate}
+                                disabled={downloadProg?.phase === "downloading"}
+                              >
+                                {downloadProg?.phase === "downloading"
+                                  ? `下载中 ${downloadProg.pct}%…`
+                                  : `⬇️ 自动下载 (${formatBytes(updateInfo.assetSize)})`}
+                              </button>
+                            )}
+                            <button
+                              className="update-secondary-btn"
+                              onClick={() => handleOpenUrl(updateInfo.releaseUrl)}
+                            >
+                              🌐 打开 Release 页
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="iq-bank-notice" style={{ marginTop: 6 }}>
+                  ContextOrb 为纯本地开源工具，不收集遥测数据，不读取或上传任何 API 密钥。使用「智力检测」功能调用第三方中转站/公益站时，请务必确认符合其服务条款；任何扣费、限流或封号风险均由用户自行承担，本工具不承担任何责任。
+                </div>
               </div>
             </div>
           </>

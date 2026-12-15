@@ -569,7 +569,10 @@ export const OrbView: React.FC<Props> = ({
       onMouseDown={handleDragStart}
       onWheel={handleWheel}
     >
-      <div className="single-dock">
+      <div
+        className="single-dock"
+        title="ContextOrb v1.1.0 · by elk777 · 单击展开面板 · 双击一键醒脑 · 拖拽移动"
+      >
         <LiquidPetOrb
           ratio={primarySession ? primarySession.perfRatio : 0.28}
           state={activeState}

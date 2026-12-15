@@ -1,11 +1,13 @@
 mod adapters;
 mod compact;
+mod iq_probe;
 mod live;
 mod model_config;
 mod models;
 mod pricing;
 mod skins;
 mod store;
+mod updater;
 
 use models::{AppSettings, CompactResult, MonitorPayload, SkinPack};
 use std::sync::{Arc, Mutex};
@@ -167,19 +169,36 @@ fn hide_popover(app: tauri::AppHandle) {
 
 fn resize_window_anchored_bottom(win: &tauri::WebviewWindow, width: f64, height: f64) {
     let scale = win.scale_factor().unwrap_or(1.0);
+    let new_w_phys = (width * scale).round();
     let new_h_phys = (height * scale).round();
     if let (Ok(pos), Ok(cur_size)) = (win.outer_position(), win.outer_size()) {
+        let margin = 10.0 * scale;
+        let (mon_x, mon_y, mon_w, mon_h) = win
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| win.primary_monitor().ok().flatten())
+            .map(|m| {
+                (
+                    m.position().x as f64,
+                    m.position().y as f64,
+                    m.size().width as f64,
+                    m.size().height as f64,
+                )
+            })
+            .unwrap_or((0.0, 0.0, 1440.0 * scale, 900.0 * scale));
+
+        let min_x = mon_x + margin;
+        let max_x = (mon_x + mon_w - new_w_phys - margin).max(min_x);
+        let next_x = (pos.x as f64).clamp(min_x, max_x).round() as i32;
+
         let delta_y = cur_size.height as f64 - new_h_phys;
-        if delta_y.abs() >= 1.0 {
-            let min_y = win
-                .current_monitor()
-                .ok()
-                .flatten()
-                .or_else(|| win.primary_monitor().ok().flatten())
-                .map(|m| m.position().y as f64 + 28.0 * scale)
-                .unwrap_or(28.0 * scale);
-            let next_y = (pos.y as f64 + delta_y).max(min_y).round() as i32;
-            let _ = win.set_position(PhysicalPosition::new(pos.x, next_y));
+        let min_y = mon_y + 28.0 * scale;
+        let max_y = (mon_y + mon_h - new_h_phys - margin).max(min_y);
+        let next_y = (pos.y as f64 + delta_y).clamp(min_y, max_y).round() as i32;
+
+        if next_x != pos.x || next_y != pos.y {
+            let _ = win.set_position(PhysicalPosition::new(next_x, next_y));
         }
     }
     let _ = win.set_size(tauri::LogicalSize::new(width, height));
@@ -202,6 +221,162 @@ fn resize_popover_window(app: tauri::AppHandle, width: f64, height: f64) {
 }
 
 #[tauri::command]
+fn iq_preview_questions(mode: String, include_custom: bool) -> Vec<iq_probe::IqQuestion> {
+    iq_probe::build_question_batch(&mode, include_custom)
+}
+
+#[tauri::command]
+async fn iq_run_probe(
+    app: tauri::AppHandle,
+    host_cli: String,
+    model: String,
+    project_name: String,
+    cwd: String,
+    mode: String,
+    include_custom: bool,
+) -> Result<iq_probe::IqReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        iq_probe::run_probe_blocking(&app, host_cli, model, project_name, cwd, mode, include_custom)
+    })
+    .await
+    .map_err(|e| format!("智力检测任务异常退出: {e}"))
+}
+
+#[tauri::command]
+fn iq_cancel_probe() {
+    iq_probe::cancel_active_probe();
+}
+
+#[tauri::command]
+fn iq_get_history(model: Option<String>) -> Vec<iq_probe::IqHistoryPoint> {
+    let all = iq_probe::load_history();
+    match model {
+        Some(m) if !m.trim().is_empty() => all
+            .into_iter()
+            .filter(|h| h.model.eq_ignore_ascii_case(m.trim()))
+            .collect(),
+        _ => all,
+    }
+}
+
+#[tauri::command]
+fn iq_list_custom_questions() -> Vec<iq_probe::IqQuestion> {
+    iq_probe::list_custom_questions()
+}
+
+#[tauri::command]
+fn iq_save_custom_questions(
+    questions: Vec<iq_probe::IqQuestion>,
+) -> Result<Vec<iq_probe::IqQuestion>, String> {
+    iq_probe::save_custom_questions(questions)
+}
+
+#[tauri::command]
+fn iq_import_custom_questions(file_path: String) -> Result<Vec<iq_probe::IqQuestion>, String> {
+    iq_probe::import_custom_questions_from_file(&file_path)
+}
+
+#[tauri::command]
+fn iq_prepare_session_probe(
+    log_path: Option<String>,
+    mode: String,
+    include_custom: bool,
+) -> iq_probe::IqSessionPromptBundle {
+    iq_probe::prepare_session_probe(log_path, &mode, include_custom)
+}
+
+#[tauri::command]
+fn iq_dispatch_session_prompt(
+    app: tauri::AppHandle,
+    host_cli: String,
+    project_name: String,
+    prompt_text: String,
+    host_app_pid: Option<u32>,
+    host_app_name: Option<String>,
+) -> CompactResult {
+    // Temporarily hide popover during paste so it neither holds key focus nor occludes
+    // the target terminal window when focusing xterm.js, then re-show without stealing focus.
+    let pop = app.get_webview_window("popover");
+    let was_visible = pop
+        .as_ref()
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if was_visible {
+        if let Some(ref w) = pop {
+            let _ = w.hide();
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    let res = compact::send_prompt_to_host(
+        &host_cli,
+        &project_name,
+        &prompt_text,
+        host_app_pid,
+        host_app_name.as_deref(),
+    );
+
+    if was_visible {
+        if let Some(ref w) = pop {
+            let _ = w.show();
+        }
+    }
+    res
+}
+
+#[tauri::command]
+fn iq_check_session_delivery(watch_log_path: String, token: String, initial_offset: u64) -> bool {
+    iq_probe::check_session_delivery(&watch_log_path, &token, initial_offset)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn iq_poll_session_reply(
+    watch_log_path: String,
+    token: String,
+    initial_offset: u64,
+    questions: Vec<iq_probe::IqQuestion>,
+    host_cli: String,
+    model: String,
+    project_name: String,
+    mode: String,
+    elapsed_ms: u64,
+) -> Option<iq_probe::IqReport> {
+    iq_probe::poll_session_reply(
+        &watch_log_path,
+        &token,
+        initial_offset,
+        &questions,
+        host_cli,
+        model,
+        project_name,
+        mode,
+        elapsed_ms,
+    )
+}
+
+#[tauri::command]
+fn iq_grade_manual_reply(
+    raw_reply: String,
+    questions: Vec<iq_probe::IqQuestion>,
+    host_cli: String,
+    model: String,
+    project_name: String,
+    mode: String,
+    elapsed_ms: u64,
+) -> iq_probe::IqReport {
+    iq_probe::grade_batch_reply(
+        &raw_reply,
+        &questions,
+        host_cli,
+        model,
+        project_name,
+        mode,
+        elapsed_ms,
+    )
+}
+
+#[tauri::command]
 fn open_accessibility_settings() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -215,6 +390,42 @@ fn open_accessibility_settings() -> Result<(), String> {
     {
         Ok(())
     }
+}
+
+#[tauri::command]
+fn get_about_info() -> updater::AppAboutInfo {
+    updater::get_about_info()
+}
+
+#[tauri::command]
+async fn check_github_update() -> Result<updater::UpdateCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(updater::check_github_update)
+        .await
+        .map_err(|e| format!("检测更新任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn download_update_asset(
+    app: tauri::AppHandle,
+    asset_url: String,
+    asset_name: String,
+    expected_size: u64,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::download_update_asset(&app, &asset_url, &asset_name, expected_size)
+    })
+    .await
+    .map_err(|e| format!("下载更新任务异常: {e}"))?
+}
+
+#[tauri::command]
+fn open_downloaded_installer(path: String) -> Result<(), String> {
+    updater::open_downloaded_installer(&path)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    updater::open_external_url(&url)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -272,6 +483,23 @@ pub fn run() {
             resize_orb_window,
             resize_popover_window,
             open_accessibility_settings,
+            iq_preview_questions,
+            iq_run_probe,
+            iq_cancel_probe,
+            iq_get_history,
+            iq_list_custom_questions,
+            iq_save_custom_questions,
+            iq_import_custom_questions,
+            iq_prepare_session_probe,
+            iq_dispatch_session_prompt,
+            iq_check_session_delivery,
+            iq_poll_session_reply,
+            iq_grade_manual_reply,
+            get_about_info,
+            check_github_update,
+            download_update_asset,
+            open_downloaded_installer,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running elk-monitor");
