@@ -81,6 +81,8 @@ pub struct SessionSnapshot {
     pub host_app_name: Option<String>,
     #[serde(default)]
     pub context_source: Option<String>,
+    #[serde(default)]
+    pub log_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

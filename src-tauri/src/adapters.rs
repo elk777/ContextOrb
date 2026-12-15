@@ -53,7 +53,12 @@ fn cached_parse(
             }
         }
     }
-    let parsed = parser();
+    let mut parsed = parser();
+    if let Some(ref mut snap) = parsed {
+        if snap.log_path.is_none() {
+            snap.log_path = Some(path.to_string_lossy().to_string());
+        }
+    }
     if let Ok(mut guard) = cache.lock() {
         if guard.len() > 256 {
             guard.clear();
@@ -207,6 +212,7 @@ fn build_snapshot(
         host_app_pid: None,
         host_app_name: None,
         context_source: None,
+        log_path: None,
     }
 }
 
