@@ -321,7 +321,7 @@ function exportReportPng(r: IqReport): void {
   ctx.font = "500 9.5px -apple-system, 'PingFang SC', sans-serif";
   ctx.textAlign = "center";
   ctx.fillText(
-    "ContextOrb v1.1.0 · by elk777 · github.com/elk777/ContextOrb · 结果仅供参考，风险自担",
+    "ContextOrb v1.1.1 · by elk777 · github.com/elk777/ContextOrb · 结果仅供参考，风险自担",
     W / 2,
     H - 26
   );
