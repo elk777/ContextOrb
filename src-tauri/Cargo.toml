@@ -1,6 +1,6 @@
 [package]
 name = "context-orb"
-version = "1.0.0"
+version = "1.1.0"
 description = "ContextOrb: Context-rot prevention, token/cost tracking, and living desktop pet orb for Claude Code, Codex, Antigravity, and DeepSeek"
 authors = ["lucky_elk"]
 edition = "2021"
