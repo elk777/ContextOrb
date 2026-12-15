@@ -1,4 +1,4 @@
-use crate::live::{detect_live_processes, LiveProcessInfo};
+use crate::live::{detect_live_processes, normalize_cwd_key, LiveProcessInfo};
 use crate::model_config::{fmt_k, LocalModelRegistry};
 use crate::models::{
     AppSettings, DailySummary, HostCliKind, MonitorPayload, ProviderKind, SessionSnapshot,
@@ -580,11 +580,24 @@ fn parse_antigravity_lines(
     let mut latest_context: u64 = 0;
     let mut total_usage = TokenBreakdown::default();
     let mut last_compacted_at: Option<i64> = None;
+    let mut inferred_cwd = String::new();
 
     for line in lines {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if inferred_cwd.is_empty() {
+            if let Some(c) = v
+                .get("cwd")
+                .or_else(|| v.get("workspace"))
+                .or_else(|| v.get("workingDirectory"))
+                .and_then(|x| x.as_str())
+            {
+                if !c.trim().is_empty() {
+                    inferred_cwd = c.trim().to_string();
+                }
+            }
+        }
         let t = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
         if t == "CHECKPOINT" {
             last_compacted_at = Some(mtime);
@@ -596,6 +609,17 @@ fn parse_antigravity_lines(
         }
         if let Some(content) = v.get("content").and_then(|x| x.as_str()) {
             total_chars += content.len() as u64;
+            if inferred_cwd.is_empty() {
+                if let Some(idx) = content.find("Command Working Directory:") {
+                    let rest = &content[idx + "Command Working Directory:".len()..];
+                    if let Some(first_line) = rest.lines().next() {
+                        let cand = first_line.trim();
+                        if cand.len() >= 3 && (cand.starts_with('/') || cand.contains(":\\") || cand.contains(":/")) {
+                            inferred_cwd = cand.to_string();
+                        }
+                    }
+                }
+            }
             // Only parse "Model Selection" notices from system/checkpoint events, never arbitrary tool/code output
             if matches!(t, "SYSTEM" | "CHECKPOINT" | "system" | "checkpoint" | "") {
                 if let Some(idx) = content.find("Model Selection` from") {
@@ -646,7 +670,10 @@ fn parse_antigravity_lines(
     }
 
     let short_id: String = conv_id.chars().take(8).collect();
-    let cwd = live_cwd.cloned().unwrap_or_default();
+    let cwd = live_cwd
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(inferred_cwd);
     let project_name = if !cwd.is_empty() {
         project_name_from_cwd(&cwd)
     } else {
@@ -681,10 +708,11 @@ fn scan_claude(settings: &AppSettings, live: &LiveProcessInfo, now: i64) -> Vec<
     let root = home.join(".claude").join("projects");
     let files = collect_recent_files(&root, &live.live_files, |p| {
         p.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            && !p.to_string_lossy().to_lowercase().contains("subagents")
     });
     let live_ids = live.live_session_ids.get("claude");
     let live_cwds = live.live_cwds.get("claude");
-    let mut matched_live_cwds: HashSet<String> = HashSet::new();
+    let mut matched_live_cwds: HashMap<String, usize> = HashMap::new();
 
     files
         .into_iter()
@@ -701,16 +729,24 @@ fn scan_claude(settings: &AppSettings, live: &LiveProcessInfo, now: i64) -> Vec<
                 parse_claude_lines(&lines, &stem, &parent, mt, false, settings)
             })?;
 
+            let norm_cwd = normalize_cwd_key(&snap.cwd);
+            let allowed_for_cwd = live
+                .live_cwd_counts
+                .get(&("claude".to_string(), norm_cwd.clone()))
+                .copied()
+                .unwrap_or(1);
+            let used_for_cwd = matched_live_cwds.get(&norm_cwd).copied().unwrap_or(0);
+
             let exact_resume = live_ids.is_some_and(|ids| ids.contains(&stem));
-            let cwd_match = !snap.cwd.is_empty()
-                && live_cwds.is_some_and(|cwds| cwds.contains(&snap.cwd))
-                && !matched_live_cwds.contains(&snap.cwd);
+            let cwd_match = !norm_cwd.is_empty()
+                && live_cwds.is_some_and(|cwds| cwds.contains(&norm_cwd))
+                && used_for_cwd < allowed_for_cwd;
 
             if exact_resume || cwd_match || (!live.detection_available && is_recently_written(mt, now))
             {
                 snap.is_live = true;
-                if !snap.cwd.is_empty() {
-                    matched_live_cwds.insert(snap.cwd.clone());
+                if !norm_cwd.is_empty() {
+                    *matched_live_cwds.entry(norm_cwd).or_insert(0) += 1;
                 }
             }
             Some(snap)
@@ -732,7 +768,7 @@ fn scan_codex(settings: &AppSettings, live: &LiveProcessInfo, now: i64) -> Vec<S
         name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
     });
     let live_cwds = live.live_cwds.get("codex");
-    let mut matched_live_cwds: HashSet<String> = HashSet::new();
+    let mut matched_live_cwds: HashMap<String, usize> = HashMap::new();
 
     files
         .into_iter()
@@ -743,15 +779,23 @@ fn scan_codex(settings: &AppSettings, live: &LiveProcessInfo, now: i64) -> Vec<S
                 parse_codex_lines(&lines, &stem, mt, false, settings)
             })?;
 
+            let norm_cwd = normalize_cwd_key(&snap.cwd);
+            let allowed_for_cwd = live
+                .live_cwd_counts
+                .get(&("codex".to_string(), norm_cwd.clone()))
+                .copied()
+                .unwrap_or(1);
+            let used_for_cwd = matched_live_cwds.get(&norm_cwd).copied().unwrap_or(0);
+
             let open_fd = live.live_files.contains(&path);
-            let cwd_match = !snap.cwd.is_empty()
-                && live_cwds.is_some_and(|cwds| cwds.contains(&snap.cwd))
-                && !matched_live_cwds.contains(&snap.cwd);
+            let cwd_match = !norm_cwd.is_empty()
+                && live_cwds.is_some_and(|cwds| cwds.contains(&norm_cwd))
+                && used_for_cwd < allowed_for_cwd;
 
             if open_fd || cwd_match || is_recently_written(mt, now) {
                 snap.is_live = true;
-                if !snap.cwd.is_empty() {
-                    matched_live_cwds.insert(snap.cwd.clone());
+                if !norm_cwd.is_empty() {
+                    *matched_live_cwds.entry(norm_cwd).or_insert(0) += 1;
                 }
             }
             Some(snap)
@@ -772,7 +816,9 @@ fn scan_antigravity(
         home.join(".gemini").join("antigravity-cli").join("brain"),
     ];
     let live_ids = live.live_session_ids.get("antigravity");
+    let live_cwds = live.live_cwds.get("antigravity");
     let byom_model = read_antigravity_byom_model();
+    let mut matched_live_cwds: HashMap<String, usize> = HashMap::new();
     let mut results = Vec::new();
 
     for root in roots {
@@ -790,8 +836,6 @@ fn scan_antigravity(
             else {
                 continue;
             };
-            let is_live = live_ids.is_some_and(|ids| ids.contains(&conv_id))
-                || is_recently_written(mt, now);
             let live_cwd = live.agy_conv_cwds.get(&conv_id);
             let parsed = cached_parse(&path, mt, settings.perf_budget_default, || {
                 let lines = read_lines_maybe_zst(&path)?;
@@ -806,10 +850,26 @@ fn scan_antigravity(
                 )
             });
             if let Some(mut snap) = parsed {
-                snap.is_live = is_live;
                 if let Some(cwd) = live_cwd {
                     snap.cwd = cwd.clone();
                     snap.project_name = project_name_from_cwd(cwd);
+                }
+                let norm_cwd = normalize_cwd_key(&snap.cwd);
+                let allowed_for_cwd = live
+                    .live_cwd_counts
+                    .get(&("antigravity".to_string(), norm_cwd.clone()))
+                    .copied()
+                    .unwrap_or(1);
+                let used_for_cwd = matched_live_cwds.get(&norm_cwd).copied().unwrap_or(0);
+                let cwd_match = !norm_cwd.is_empty()
+                    && live_cwds.is_some_and(|cwds| cwds.contains(&norm_cwd))
+                    && used_for_cwd < allowed_for_cwd;
+
+                snap.is_live = live_ids.is_some_and(|ids| ids.contains(&conv_id))
+                    || cwd_match
+                    || is_recently_written(mt, now);
+                if snap.is_live && !norm_cwd.is_empty() {
+                    *matched_live_cwds.entry(norm_cwd).or_insert(0) += 1;
                 }
                 results.push(snap);
             }
@@ -845,9 +905,10 @@ fn scan_standalone_deepseek(
             snap.host_cli = HostCliKind::DeepSeek;
             snap.provider = ProviderKind::DeepSeek;
             snap.id = format!("deepseek:{stem}");
+            let norm_cwd = normalize_cwd_key(&snap.cwd);
             snap.is_live = live.live_files.contains(&path)
-                || (!snap.cwd.is_empty()
-                    && live_cwds.is_some_and(|cwds| cwds.contains(&snap.cwd)))
+                || (!norm_cwd.is_empty()
+                    && live_cwds.is_some_and(|cwds| cwds.contains(&norm_cwd)))
                 || is_recently_written(mt, now);
             Some(snap)
         })
@@ -866,6 +927,31 @@ pub fn collect_all_sessions(settings: &AppSettings) -> MonitorPayload {
     all_sessions.extend(scan_standalone_deepseek(settings, &live, now));
 
     all_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+    // Process-count quota promotion (especially critical on Windows where open-handle lsof is unavailable
+    // or a process PEB CWD cannot be read): if OS sees N live processes of a CLI, ensure at least N
+    // recent sessions (updated within 12h) for that CLI are marked live.
+    if !live.active_cli_counts.is_empty() {
+        let mut live_by_cli: HashMap<String, usize> = HashMap::new();
+        for s in &all_sessions {
+            if s.is_live {
+                let k = format!("{:?}", s.host_cli).to_lowercase();
+                *live_by_cli.entry(k).or_insert(0) += 1;
+            }
+        }
+        for s in &mut all_sessions {
+            if s.is_live || now.saturating_sub(s.updated_at) > 12 * 3600 {
+                continue;
+            }
+            let k = format!("{:?}", s.host_cli).to_lowercase();
+            let target = live.active_cli_counts.get(&k).copied().unwrap_or(0);
+            let cur = live_by_cli.get(&k).copied().unwrap_or(0);
+            if cur < target {
+                s.is_live = true;
+                *live_by_cli.entry(k).or_insert(0) += 1;
+            }
+        }
+    }
 
     // DailySummary always counts ALL sessions updated today (even closed terminals)
     let today_local = Local::now().date_naive();
@@ -913,16 +999,33 @@ pub fn collect_all_sessions(settings: &AppSettings) -> MonitorPayload {
     // Keep live sessions prioritized on top, then by most recently updated
     visible.sort_by(|a, b| b.is_live.cmp(&a.is_live).then(b.updated_at.cmp(&a.updated_at)));
 
-    // Deduplicate multiple log files / subagent transcripts belonging to the same (project, host_cli)
-    let mut seen_keys = std::collections::HashSet::<String>::new();
+    // Deduplicate multiple log files belonging to the same (project, host_cli),
+    // while preserving up to K concurrent live tabs opened in the same project directory.
+    let mut seen_counts = HashMap::<String, usize>::new();
     visible.retain(|s| {
+        let cli_key = format!("{:?}", s.host_cli).to_lowercase();
         let proj_key = if !s.cwd.is_empty() {
-            s.cwd.trim_end_matches('/').to_lowercase()
+            normalize_cwd_key(&s.cwd)
         } else {
             s.project_name.to_lowercase()
         };
-        let key = format!("{}::{:?}", proj_key, s.host_cli);
-        seen_keys.insert(key)
+        let key = format!("{}::{}", proj_key, cli_key);
+        let allowed = if s.is_live && !s.cwd.is_empty() {
+            live.live_cwd_counts
+                .get(&(cli_key, proj_key))
+                .copied()
+                .unwrap_or(1)
+                .max(1)
+        } else {
+            1
+        };
+        let count = seen_counts.entry(key).or_insert(0);
+        if *count < allowed {
+            *count += 1;
+            true
+        } else {
+            false
+        }
     });
 
     visible.truncate(20);
@@ -936,7 +1039,7 @@ pub fn collect_all_sessions(settings: &AppSettings) -> MonitorPayload {
             .split_once(':')
             .map(|(_, rest)| rest)
             .unwrap_or(s.id.as_str());
-        let cwd_key = s.cwd.trim_end_matches('/').to_lowercase();
+        let cwd_key = normalize_cwd_key(&s.cwd);
 
         let host = live
             .session_host_apps
