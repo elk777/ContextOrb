@@ -99,10 +99,11 @@ fn toggle_popover(app: tauri::AppHandle) -> Result<bool, String> {
         return Ok(false);
     }
 
+    let mut target_pos: Option<PhysicalPosition<i32>> = None;
     if let Ok(pos) = orb.outer_position() {
         let scale = orb.scale_factor().unwrap_or(1.0);
         let pop_w_logical = 368.0_f64;
-        let pop_h_logical = 340.0_f64;
+        let pop_h_logical = 368.0_f64;
         let orb_size = orb.outer_size().ok();
         let orb_w_physical = orb_size
             .map(|s| s.width as f64)
@@ -150,10 +151,18 @@ fn toggle_popover(app: tauri::AppHandle) -> Result<bool, String> {
             below_y.clamp(min_y, max_y) as i32
         };
 
+        let p = PhysicalPosition::new(x, y);
+        target_pos = Some(p);
         let _ = pop.set_size(tauri::LogicalSize::new(pop_w_logical, pop_h_logical));
-        let _ = pop.set_position(PhysicalPosition::new(x, y));
+        let _ = pop.set_position(p);
     }
+    let _ = pop.unminimize();
+    let _ = pop.set_always_on_top(true);
     pop.show().map_err(|e| e.to_string())?;
+    if let Some(p) = target_pos {
+        // Re-assert position after Win32 ShowWindow so DPI scaling never shifts the first open
+        let _ = pop.set_position(p);
+    }
     let _ = pop.set_focus();
     let _ = app.emit("popover:visibility", true);
     Ok(true)

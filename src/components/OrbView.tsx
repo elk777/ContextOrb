@@ -346,17 +346,58 @@ export const OrbView: React.FC<Props> = ({
     Boolean(capsule),
   ]);
 
+  const suppressClickRef = useRef(false);
+
   const handleTogglePopover = () => {
     if (!isTauri) return;
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     invoke("toggle_popover").catch(() => {});
   };
 
+  // Threshold-based drag initiation (>= 5px movement) so Windows WebView2/Win32
+  // does NOT swallow `mouseup`/`click`/`dblclick` via immediate `startDragging()`.
   const handleDragStart = (e: React.MouseEvent) => {
     if (!isTauri) return;
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button, .orb-capsule, .orb-toast")) return;
-    if (e.buttons === 1) {
-      getCurrentWindow().startDragging().catch(() => {});
-    }
+
+    const startX = e.screenX;
+    const startY = e.screenY;
+    let dragStarted = false;
+    suppressClickRef.current = false;
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", onUp);
+    };
+
+    const onMove = (ev: MouseEvent) => {
+      if ((ev.buttons & 1) === 0) {
+        cleanup();
+        return;
+      }
+      if (!dragStarted && Math.hypot(ev.screenX - startX, ev.screenY - startY) >= 5) {
+        dragStarted = true;
+        suppressClickRef.current = true;
+        cleanup();
+        getCurrentWindow().startDragging().catch(() => {});
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 300);
+      }
+    };
+
+    const onUp = () => {
+      cleanup();
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", onUp);
   };
 
   const handleCycleProject = () => {
@@ -571,7 +612,7 @@ export const OrbView: React.FC<Props> = ({
     >
       <div
         className="single-dock"
-        title="ContextOrb v1.1.0 · by elk777 · 单击展开面板 · 双击一键醒脑 · 拖拽移动"
+        title="ContextOrb v1.1.1 · by elk777 · 单击展开面板 · 双击一键醒脑 · 拖拽移动"
       >
         <LiquidPetOrb
           ratio={primarySession ? primarySession.perfRatio : 0.28}
